@@ -1,9 +1,17 @@
 name: Docker
 
-# Builds the multi-arch image from Dockerfile.ci and publishes it to GHCR on
+# Builds the multi-arch images from Dockerfile.ci and publishes them to GHCR on
 # every commit to the main branch. (The repository's default branch is
 # currently "master"; "main" is listed too so the workflow keeps working if
 # it is ever renamed.)
+#
+# Two images are published, matching the variants the project ships:
+#
+#   :latest, :sha-<short>      BusyBox image, runs as UID/GID 1000
+#   :s6, :sha-<short>-s6       s6-overlay image, runs as PUID/PGID
+#
+# They are not interchangeable: switching an existing deployment from one to
+# the other usually needs the data volumes' ownership to match.
 
 on:
   push:
@@ -53,7 +61,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Docker metadata
+      - name: Docker metadata (BusyBox image)
         id: meta
         uses: docker/metadata-action@v6
         with:
@@ -62,15 +70,42 @@ jobs:
             type=raw,value=latest
             type=sha
 
-      - name: Build and push
+      - name: Build and push (BusyBox image)
         uses: docker/build-push-action@v7
         with:
           context: .
           file: Dockerfile.ci
+          target: alpine
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.version.outputs.version || 'dev' }}
+            COMMIT_SHA=${{ steps.version.outputs.commit }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Same builder, so the frontend and Go stages above are reused, not rebuilt.
+      - name: Docker metadata (s6 image)
+        id: meta-s6
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=s6
+            type=sha,suffix=-s6
+
+      - name: Build and push (s6 image)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile.ci
+          target: s6
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta-s6.outputs.tags }}
+          labels: ${{ steps.meta-s6.outputs.labels }}
           build-args: |
             VERSION=${{ steps.version.outputs.version || 'dev' }}
             COMMIT_SHA=${{ steps.version.outputs.commit }}
