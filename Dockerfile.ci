@@ -2,10 +2,18 @@
 
 ## Self-contained, multi-arch image build used by .github/workflows/docker.yaml.
 ##
-## The main Dockerfile only packages a binary that GoReleaser has already built
-## (see .goreleaser.yml), so it cannot be built from a plain checkout. This file
-## builds the frontend and the binary itself and then assembles the same runtime
-## image. Keep the final stage in sync with the main Dockerfile.
+## The main Dockerfile and Dockerfile.s6 only package a binary that GoReleaser
+## has already built (see .goreleaser.yml), so they cannot be built from a plain
+## checkout. This file builds the frontend and the binary itself and then
+## assembles the same runtime images. It has two targets, selected with
+## `--target`:
+##
+##   alpine  BusyBox image running as a fixed user (UID/GID 1000). Same as the
+##           main Dockerfile. This is the default (last) stage.
+##   s6      LinuxServer s6-overlay image running as PUID/PGID. Same as
+##           Dockerfile.s6.
+##
+## Keep the runtime stages in sync with Dockerfile and Dockerfile.s6.
 
 ## Stage 1: build the frontend (always runs on the build host's architecture)
 FROM --platform=$BUILDPLATFORM node:24-slim AS frontend
@@ -52,8 +60,34 @@ RUN apk update && \
     apk --no-cache add ca-certificates mailcap tini-static && \
     wget -O /JSON.sh https://raw.githubusercontent.com/dominictarr/JSON.sh/0d5e5c77365f63809bf6e77ef44a1f34b0e05840/JSON.sh
 
-## Stage 4: lightweight BusyBox image for the final runtime environment
-FROM busybox:1.37.0-musl
+## Target "s6": s6-overlay runtime (mirrors Dockerfile.s6)
+FROM ghcr.io/linuxserver/baseimage-alpine:3.23 AS s6
+
+RUN apk update && \
+  apk --no-cache add ca-certificates mailcap jq libcap
+
+# Make user and create necessary directories
+RUN mkdir -p /config /database /srv && \
+  chown -R abc:abc /config /database /srv
+
+# Copy files and set permissions
+COPY --from=backend /filebrowser /bin/filebrowser
+COPY docker/common/ /
+COPY docker/s6/ /
+
+RUN chown -R abc:abc /bin/filebrowser /defaults healthcheck.sh && \
+  setcap 'cap_net_bind_service=+ep' /bin/filebrowser
+
+# Define healthcheck script
+HEALTHCHECK --start-period=2s --interval=5s --timeout=3s CMD /healthcheck.sh
+
+# Set the volumes and exposed ports
+VOLUME /srv /config /database
+
+EXPOSE 80
+
+## Target "alpine" (default): lightweight BusyBox runtime (mirrors Dockerfile)
+FROM busybox:1.37.0-musl AS alpine
 
 # Define non-root user UID and GID
 ENV UID=1000
